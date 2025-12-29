@@ -1,0 +1,1256 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Fruit Ninja Gesture Pro - All-in-One</title>
+    
+    <!-- MediaPipe Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+
+    <style>
+        body {
+            margin: 0;
+            background: #000;
+            font-family: 'Arial', sans-serif;
+            color: white;
+            overflow: hidden;
+            user-select: none;
+        }
+
+        #game-container {
+            position: relative;
+            width: 100vw;
+            height: 100vh;
+        }
+
+        /* Видео с камеры на заднем плане */
+        #input_video {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Зеркально */
+            opacity: 0.35;
+        }
+
+        /* Игровой холст */
+        #game_canvas {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            transform: scaleX(-1); /* Зеркально, чтобы совпадало с рукой */
+            z-index: 2;
+        }
+
+        /* Интерфейс (Счет, Жизни) */
+        #hud {
+            position: absolute;
+            top: 20px;
+            width: 100%;
+            display: flex;
+            justify-content: space-around;
+            align-items: center;
+            z-index: 10;
+            pointer-events: none;
+        }
+
+        .score-box {
+            font-size: 40px;
+            font-weight: bold;
+ }
+        #lives { font-size: 30px; color: #ff4d4d; }
+
+        #mute-btn {
+            pointer-events: auto;
+            background: rgba(255, 255, 255, 0.2);
+            border: 2px solid white;
+            color: white;
+            padding: 10px;
+            border-radius: 50%;
+            cursor: pointer;
+            font-size: 20px;
+        }
+
+        /* Меню и;
+            inset: 0;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            text-align: center;
+        }
+
+        .hidden { display: none !important; }
+
+        h1 { font-size: 60px; color: #ff8c00; margin-bottom: 20px; text-shadow: 0 5px 15px rgba(0,0,0,0.5); }
+
+        .btn-group { display: flex; flex-direction: column; gap: 15px; }
+
+        button.menu-btn {
+            padding: 15px 40px;
+            font-size: 22px;
+            background: linear-gradient(135deg, #ff8c00, #ff4500);
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: 0.2s;
+            box-shadow: 0 5px 15px rgba(255, 69, 0, 0.4);
+        }
+
+        button.menu-btn:hover { transform: scale(1.05); filter: brightness(1.2); }
+
+        /* Эффект Комбо */
+        #combo-display {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 100px;
+            font-weight: 900;
+            color: #ffea00;
+            font-style: italic;
+            pointer-events: none;
+            z-index: 15;
+            text-shadow: 0 0 30px #ff3c00;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+
+        #loading-screen {
+            position: absolute;
+            inset: 0;
+            background: #111;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            z-index: 100;
+            font-size: 24px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <div id="loading-screen">Загрузка ИИ и Камеры...</div>
+    
+    <video id="input_video" playsinline></video>
+    <canvas id="game_canvas"></canvas>
+
+    <!-- HUD -->
+    <div id="hud">
+        <div class="score-box">Очки: <span id="score">0</span></div>
+        <div id="stats-center">
+            <div id="timer" class="hidden">60</div>
+            <div id="lives">❤️❤️❤️</div>
+        </div>
+        <button id="mute-btn">🔊</button>
+    </div>
+
+    <div id="combo-display">COMBO X3</div>
+
+    <!-- Главное меню -->
+    <div id="menu" class="overlay">
+        <h1>FRUIT GESTURE</h1>
+        <div class="btn-group">
+            <button class="menu-btn" onclick="startGame('classic')">КЛАССИКА (3 ЖИЗНИ)</button>
+            <button class="menu-btn" onclick="startGame('timed')">НА ВРЕМЯ (60 СЕК)</button>
+            <button class="menu-btn" onclick="startGame('zen')">ДЗЕН (БЕЗ БОМБ)</button>
+        </div>
+        <p style="margin-top: 20px; color: #aaa;">Управляйте рукой перед камерой</p>
+    </div>
+
+    <!-- Конец игры -->
+    <div id="game-over" class="overlay hidden">
+        <h2 id="over-reason" style="font-size: 50px;">ИГРА ОКОНЧЕНА</h2>
+        <p style="font-size: 30px;">Результат: <span id="final-score">0</span></p>
+        <button class="menu-btn" onclick="location.reload()" style="margin-top: 30px;">В МЕНЮ</button>
+    </div>
+</div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('game_canvas');
+    const ctx = canvasElement.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const timerEl = document.getElementById('timer');
+    const comboEl = document.getElementById('combo-display');
+
+    // Настройки
+    let gameActive = false;
+    let score = 0;
+    let lives = 3;
+    let timeLeft = 60;
+    let mode = 'classic';
+    let isMuted = false;
+    let objects = [];
+    let particles = [];
+    let halves = [];
+    let fingerPos = { x: 0, y: 0, active: false };
+    let trail = [];
+
+    // Звуки через Web Audio API
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(freq, type, duration, vol = 0.1) {
+        if (isMuted) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    document.getElementById('mute-btn').onclick = () => {
+        isMuted = !isMuted;
+        document.getElementById('mute-btn').innerText = isMuted ? '🔇' : '🔊';
+    };
+
+    // Класс фруктов и бомб
+    class GameObject {
+        constructor(isBomb = false) {
+            this.x = Math.random() * canvasElement.width;
+            this.y = canvasElement.height + 50;
+            this.isBomb = isBomb;
+            this.radius = isBomb ? 35 : 45;
+            this.speedY = -(Math.random() * 6 + 13);
+            this.speedX = (this.x < canvasElement.width / 2 ? 1 : -1) * (Math.random() * 4);
+            this.gravity = 0.18;
+            this.color = isBomb ? '#222' : `hsl(${Math.random() * 360}, 85%, 60%)`;
+            this.angle = 0;
+            this.rotSpeed = (Math.random() - 0.5) * 0.1;
+        }
+        update() {
+            this.y += this.speedY;
+            this.x += this.speedX;
+            this.speedY += this.gravity;
+            this.angle += this.rotSpeed;
+        }
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            ctx.beginPath();
+            if (this.isBomb) {
+                // Рисуем бомбу
+                ctx.fillStyle = '#111';
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#444'; ctx.lineWidth = 3; ctx.stroke();
+                // Фитиль
+                ctx.fillStyle = '#ff0000';
+                ctx.fillRect(-2, -this.radius-10, 4, 12);
+            } else {
+                // Рисуем фрукт
+                ctx.fillStyle = this.color;
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255,255,255,0.4)'; // Блик
+                ctx.beginPath();
+                ctx.arc(-this.radius/3, -this.radius/3, this.radius/4, 0, Math.PI*2);
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+    }
+
+    // Логика комбо
+    let comboCount = 0;
+    let comboTimer = 0;
+
+    function handleSlice() {
+        if (!fingerPos.active) return;
+        
+        let slicedThisFrame = 0;
+
+        for (let i = objects.length - 1; i >= 0; i--) {
+            let obj = objects[i];
+            let dist = Math.hypot(obj.x - fingerPos.x, obj.y - fingerPos.y);
+
+            if (dist < obj.radius + 10) {
+                if (obj.isBomb) {
+                    explodeBomb();
+                } else {
+                    sliceFruit(obj);
+                    slicedThisFrame++;
+                }
+                objects.splice(i, 1);
+            }
+        }
+
+        if (slicedThisFrame > 0) {
+            comboCount += slicedThisFrame;
+            comboTimer = 25; // Окно для комбо
+            if (comboCount >= 2) {
+                comboEl.innerText = `COMBO X${comboCount}`;
+                comboEl.style.opacity = 1;
+                setTimeout(() => { if(comboTimer <= 0) comboEl.style.opacity = 0; }, 500);
+            }
+            score += slicedThisFrame * comboCount;
+            scoreEl.innerText = score;
+        }
+    }
+
+    function sliceFruit(obj) {
+        playSound(500 + Math.random()*500, 'triangle', 0.15);
+        if (navigator.vibrate) navigator.vibrate(30);
+
+        // Создаем две половинки
+        for (let i = 0; i < 2; i++) {
+            halves.push({
+                x: obj.x, y: obj.y,
+                vx: (i === 0 ? -3 : 3), vy: -2,
+                angle: Math.random() * Math.PI,
+                color: obj.color, radius: obj.radius,
+                life: 1.0
+            });
+        }
+
+        // Частицы (сок)
+        for (let i = 0; i < 12; i++)32px; color: #00f2ff; }
+        #lives { font-size: 24px; color: #ff4d4d; }
+
+        #mute-btn {
+            pointer-events: auto;
+            background: rgba(0,0,0,0.5);
+            border: 2px solid #fff;
+            color: white;
+            padding: 10px;
+            border-radius: 50%;
+            cursor: pointer;
+            font-size: 20px;
+        }
+
+        /* Меню и Оверлеи */
+        .overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            text-align: center;
+        }
+
+        .hidden { display: none !important; }
+
+        button.menu-btn {
+            margin: 10px;
+            padding: 15px 40px;
+            font-size: 22px;
+            background: linear-gradient(45deg, #ff8c00, #ff4500);
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: 0.3s;
+            box-shadow: 0 4px 15px rgba(255, 69, 0, 0.4);
+        }
+
+        button.menu-btn:hover { transform: scale(1.1); }
+
+        /* Эффект Комбо */
+        #combo-display {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 70px;
+            font-weight: 900;
+            color: #ff3c00;
+            font-style: italic;
+            pointer-events: none;
+            z-index: 15;
+            text-shadow: 0 0 20px #ffee00;
+            opacity: 0;
+            transition: opacity 0.2s;
+        }
+
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 20px;
+            color: #ffcc00;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <video id="input_video" playsinline></video>
+    <canvas id="game_canvas"></canvas>
+
+    <!-- HUD -->
+    <div id="hud">
+        <div class="score-box">Очки: <span id="score">0</span></div>
+        <div id="timer" class="hidden">60</div>
+        <div id="lives">❤️❤️❤️</div>
+        <button id="mute-btn">🔊</button>
+    </div>
+
+    <!-- Текст Комбо -->
+    <div id="combo-display">🔥 COMBO x3</div>
+
+    <!-- Главное меню -->
+    <div id="menu" class="overlay">
+        <h1 style="font-size: 50px; color: #ffcc00; margin-bottom: 30px;">FRUIT NINJA GESTURE</h1>
+        <button class="menu-btn" onclick="startGame('classic')">КЛАССИКА</button>
+        <button class="menu-btn" onclick="startGame('timed')">НА ВРЕМЯ (60с)</button>
+        <button class="menu-btn" onclick="startGame('zen')">ДЗЕН</button>
+        <p style="margin-top: 20px; color: #aaa;">Включите камеру и режьте указательным пальцем!</p>
+    </div>
+
+    <!-- Экран проигрыша -->
+    <div id="game-over" class="overlay hidden">
+        <h2 id="over-reason" style="font-size: 40px;">ИГРА ОКОНЧЕНА</h2>
+        <p style="font-size: 24px;">Ваш счет: <span id="final-score">0</span></p>
+        <button class="menu-btn" onclick="resetGame()">В МЕНЮ</button>
+    </div>
+
+    <div id="loading">Загрузка нейросети...</div>
+</div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('game_canvas');
+    const ctx = canvasElement.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const timerEl = document.getElementById('timer');
+    const comboEl = document.getElementById('combo-display');
+
+    // Состояние игры
+    let gameActive = false;
+    let score = 0;
+    let lives = 3;
+    let timeLeft = 60;
+    let mode = 'classic';
+    let isMuted = false;
+    let objects = [];
+    let particles = [];
+    let slicedHalves = [];
+    let fingerPos = { x: 0, y: 0, active: false };
+    let trail = [];
+
+    // Звуки (Web Audio API - генерируем звуки программно)
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSfx(freq, type, duration) {
+        if (isMuted) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    // Кнопка звука
+    document.getElementById('mute-btn').onclick = () => {
+        isMuted = !isMuted;
+        document.getElementById('mute-btn').innerText = isMuted ? '🔇' : '🔊';
+    };
+
+    // Класс объектов (Фрукты и Бомбы)
+    class GameObject {
+        constructor(isBomb = false) {
+            this.x = Math.random() * canvasElement.width;
+            this.y = canvasElement.height + 50;
+            this.isBomb = isBomb;
+            this.radius = isBomb ? 35 : 40;
+            this.speedY = -(Math.random() * 6 + 13);
+            this.speedX = (this.x < canvasElement.width/2 ? 1 : -1) * (Math.random() * 4);
+            this.gravity = 0.18;
+            this.color = isBomb ? '#222' : `hsl(${Math.random() * 360}, 80%, 50%)`;
+            this.angle = 0;
+            this.rotSpeed = Math.random() * 0.1 - 0.05;
+        }
+
+        update() {
+            this.y += this.speedY;
+            this.x += this.speedX;
+            this.speedY += this.gravity;
+            this.angle += this.rotSpeed;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            ctx.beginPath();
+            if (this.isBomb) {
+                // Рисуем бомбу
+                ctx.fillStyle = '#111';
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#ff0000';
+                ctx.fillRect(-2, -this.radius - 10, 4, 10); // Фитиль
+            } else {
+                // Рисуем фрукт
+                ctx.fillStyle = this.color;
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.arc(-10, -10, this.radius/2.5, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+    }
+
+    // Система комбо
+    let comboCount = 0;
+    let comboTimer = 0;
+
+    function handleSlice() {
+        if (!fingerPos.active) return;
+        
+        let slicedThisFrame = 0;
+
+        for (let i = objects.length - 1; i >= 0; i--) {
+            let obj = objects[i];
+            let dist = Math.hypot(obj.x - fingerPos.x, obj.y - fingerPos.y);
+
+            if (dist < obj.radius + 10) {
+                if (obj.isBomb) {
+                    triggerBomb();
+                } else {
+                    createSliceEffects(obj);
+                    slicedThisFrame++;
+                }
+                objects.splice(i, 1);
+            }
+        }
+
+        if (slicedThisFrame > 0) {
+            comboCount += slicedThisFrame;
+            comboTimer = 15; // Окно для комбо
+            if (comboCount >= 3) showComboText(comboCount);
+            
+            let points = slicedThisFrame * 10;
+            if (comboCount >= 3) points *= 2;
+            score += points;
+            scoreEl.innerText = score;
+        }
+    }
+
+    function createSliceEffects(obj) {
+        playSfx(500 + Math.random() * 500, 'triangle', 0.1);
+        if (navigator.vibrate) navigator.vibrate(20);
+
+        // Половинки
+        for (let i = 0; i < 2; i++) {
+            slicedHalves.push({
+                x: obj.x, y: obj.y,
+                vx: i === 0 ? -3 : 3, vy: -2,
+                color: obj.color, radius: obj.radius,
+                angle: i === 0 ? 0 : Math.PI, life: 1.0
+            });
+        }
+
+        // Брызги
+        for (let i = 0; i < 12; i++) {
+            particles.push({
+                x: obj.x, y: obj.y,
+                vx: (Math.random()-0.5)*15, vy: (Math.random()-0.5)*15,
+                color: obj.color, size: Math.random()*10, life: 1.0            color: #ffcc00;
+            text-shadow: 2px 2px 10px rgba(0,0,0,0.8);
+        }
+
+        #lives { font-size: 30px; }
+        #timer { font-size: 40px; color: #00f2ff; font-weight: bold; }
+
+        #mute-btn {
+            pointer-events: auto;
+            background: rgba(255,255,255,0.2);
+            border: 2px solid #fff;
+            color: white;
+            padding: 10px;
+            border-radius: 50%;
+            cursor: pointer;
+            font-size: 20px;
+        }
+
+        /* Комбо текст */
+        #combo-display {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 70px;
+            font-weight: 900;
+            color: #ff3c00;
+            font-style: italic;
+            pointer-events: none;
+            z-index: 15;
+            text-shadow: 0 0 20px #ffee00;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        /* Оверлеи (Меню и Конец игры) */
+        .overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            text-align: center;
+        }
+
+        .hidden { display: none !important; }
+
+        h1 { font-size: 60px; color: #ff8c00; margin-bottom: 30px; text-shadow: 0 5px 15px rgba(255,140,0,0.5); }
+
+        .modes button {
+            display: block;
+            width: 300px;
+            margin: 15px;
+            padding: 20px;
+            font-size: 22px;
+            background: #4CAF50;
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: transform 0.2s, background 0.2s;
+        }
+
+        .modes button:hover { transform: scale(1.05); background: #45a049; }
+        .modes button:nth-child(2) { background: #2196F3; }
+        .modes button:nth-child(3) { background: #9C27B0; }
+
+        #loading {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #aaa;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <video id="input_video" playsinline></video>
+    <canvas id="game_canvas"></canvas>
+
+    <div id="hud">
+        <div class="score-box">ОЧКИ: <span id="score">0</span></div>
+        <div id="stats-center">
+            <div id="timer" class="hidden">60</div>
+            <div id="lives">❤️❤️❤️</div>
+        </div>
+        <button id="mute-btn">🔊</button>
+    </div>
+
+    <div id="combo-display">🔥 COMBO x2</div>
+
+    <!-- Главное меню -->
+    <div id="menu" class="overlay">
+        <h1>GESTURE NINJA</h1>
+        <div class="modes">
+            <button onclick="startGame('classic')">КЛАССИКА</button>
+            <button onclick="startGame('timed')">НА ВРЕМЯ (60 сек)</button>
+            <button onclick="startGame('zen')">ДЗЕН (Без бомб)</button>
+        </div>
+        <p style="margin-top:20px; color: #ccc;">Используй указательный палец как нож!</p>
+    </div>
+
+    <!-- Конец игры -->
+    <div id="game-over" class="overlay hidden">
+        <h2 id="over-reason" style="font-size: 50px;">ИГРА ОКОНЧЕНА</h2>
+        <p style="font-size: 30px;">Твой счет: <span id="final-score">0</span></p>
+        <button onclick="location.reload()" style="background:#ff4444; padding: 15px 40px; border-radius:30px; color:white; border:none; cursor:pointer; font-size:20px; margin-top:20px;">В МЕНЮ</button>
+    </div>
+
+    <div id="loading">Загрузка ИИ (MediaPipe)...</div>
+</div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('game_canvas');
+    const ctx = canvasElement.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const timerEl = document.getElementById('timer');
+    const comboEl = document.getElementById('combo-display');
+
+    let gameActive = false;
+    let score = 0;
+    let lives = 3;
+    let timeLeft = 60;
+    let mode = 'classic';
+    let isMuted = false;
+    let objects = [];
+    let particles = [];
+    let halves = [];
+    let fingerPos = { x: 0, y: 0, active: false };
+    let trail = [];
+
+    // --- Звуки (Web Audio API) ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(freq, type, duration) {
+        if (isMuted) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(0.1, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    document.getElementById('mute-btn').onclick = () => {
+        isMuted = !isMuted;
+        document.getElementById('mute-btn').innerText = isMuted ? '🔇' : '🔊';
+    };
+
+    // --- Объекты игры ---
+    class GameObject {
+        constructor(isBomb = false) {
+            this.x = Math.random() * canvasElement.width;
+            this.y = canvasElement.height + 50;
+            this.isBomb = isBomb;
+            this.radius = isBomb ? 35 : 45;
+            this.speedY = -(Math.random() * 6 + 13);
+            this.speedX = (this.x < canvasElement.width / 2 ? 1 : -1) * (Math.random() * 4);
+            this.gravity = 0.18;
+            this.color = isBomb ? '#222' : `hsl(${Math.random() * 360}, 80%, 50%)`;
+            this.angle = 0;
+            this.rotSpeed = Math.random() * 0.1 - 0.05;
+        }
+
+        update() {
+            this.y += this.speedY;
+            this.x += this.speedX;
+            this.speedY += this.gravity;
+            this.angle += this.rotSpeed;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            
+            ctx.beginPath();
+            if (this.isBomb) {
+                // Рисуем бомбу
+                ctx.fillStyle = '#111';
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.strokeStyle = '#444';
+                ctx.lineWidth = 3;
+                ctx.stroke();
+                // Фитиль
+                ctx.fillStyle = 'red';
+                ctx.fillRect(-2, -this.radius-10, 4, 10);
+            } else {
+                // Рисуем фрукт
+                ctx.fillStyle = this.color;
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.arc(-12, -12, this.radius/3, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+    }
+
+    // --- Логика резки ---
+    let comboCount = 0;
+    let comboTimer = 0;
+
+    function handleSlicing() {
+        if (!fingerPos.active || trail.length < 2) return;
+
+        let slicedInFrame = 0;
+
+        for (let i = objects.length - 1; i >= 0; i--) {
+            let obj = objects[i];
+            let dist = Math.hypot(obj.x - fingerPos.x, obj.y - fingerPos.y);
+
+            if (dist < obj.radius) {
+                if (obj.isBomb) {
+                    explodeBomb();
+                } else {
+                    sliceFruit(obj);
+                    slicedInFrame++;
+                }
+                objects.splice(i, 1);
+            }
+        }
+
+        if (slicedInFrame > 0) {
+            comboCount += slicedInFrame;
+            comboTimer = 25; // Окно для комбо
+            if (comboCount >= 2) {
+                comboEl.innerText = `🔥 COMBO x${comboCount}`;
+                comboEl.style.opacity = 1;
+                score += comboCount * 5; 
+            }
+            score += slicedInFrame * 10;
+            scoreEl.innerText = score;
+        }
+    }
+
+    function sliceFruit(obj) {
+        playSound(500 + Math.random() * 500, 'triangle', 0.15);
+        if (navigator.vibrate) navigator.vibrate(25);
+
+        // Создаем две Оверлеи */
+        .overlay {
+            position: absolute;
+            inset: 0;
+            background: rgba(0,0,0,0.85);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            text-align: center;
+        }
+
+        .hidden { display: none !important; }
+
+        h1 { font-size: 50px; color: #ff8c00; margin-bottom: 20px; text-shadow: 0 0 20px #ff3c00; }
+
+        button {
+            margin: 10px;
+            padding: 15px 40px;
+            font-size: 22px;
+            background: linear-gradient(45deg, #ff8c00, #ff3c00);
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            transition: 0.2s;
+            box-shadow: 0 5px 15px rgba(255, 60, 0, 0.4);
+        }
+
+        button:hover { transform: scale(1.1); }
+
+        /* Комбо-текст */
+        #combo-display {
+            position: absolute;
+            top: 40%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 100px;
+            font-weight: 900;
+            color: #ff3c00;
+            font-style: italic;
+            pointer-events: none;
+            z-index: 15;
+            text-shadow: 0 0 30px #ffee00;
+            opacity: 0;
+            transition: opacity 0.3s;
+        }
+
+        #loading {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            color: #fff;
+            background: rgba(0,0,0,0.5);
+            padding: 5px 15px;
+            border-radius: 20px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <video id="input_video"></video>
+    <canvas id="game_canvas"></canvas>
+
+    <div id="hud">
+        <div class="score-box">Очки: <span id="score">0</span></div>
+        <div id="timer" class="hidden">60</div>
+        <div id="lives">❤️❤️❤️</div>
+        <button id="mute-btn">🔊</button>
+    </div>
+
+    <div id="combo-display">COMBO x3</div>
+
+    <!-- Главное меню -->
+    <div id="menu" class="overlay">
+        <h1>FRUIT GESTURE NINJA</h1>
+        <button onclick="startGame('classic')">⚔️ Классика</button>
+        <button onclick="startGame('timed')">⏱ На время</button>
+        <button onclick="startGame('zen')">🧘 Дзен</button>
+        <p style="margin-top:20px; color: #aaa;">Управляйте указательным пальцем перед камерой</p>
+    </div>
+
+    <!-- Конец игры -->
+    <div id="game-over" class="overlay hidden">
+        <h2 id="over-reason" style="font-size: 40px;">КОНЕЦ ИГРЫ</h2>
+        <p style="font-size: 30px;">Счет: <span id="final-score">0</span></p>
+        <button onclick="location.reload()">В МЕНЮ</button>
+    </div>
+
+    <div id="loading">Загрузка ИИ моделей...</div>
+</div>
+
+<script>
+    const videoElement = document.getElementById('input_video');
+    const canvasElement = document.getElementById('game_canvas');
+    const ctx = canvasElement.getContext('2d');
+    const scoreEl = document.getElementById('score');
+    const livesEl = document.getElementById('lives');
+    const timerEl = document.getElementById('timer');
+    const comboEl = document.getElementById('combo-display');
+
+    // Настройки
+    let gameActive = false;
+    let score = 0;
+    let lives = 3;
+    let timeLeft = 60;
+    let mode = 'classic';
+    let isMuted = false;
+    let objects = [];
+    let particles = [];
+    let slicedHalves = [];
+    let trail = [];
+    let fingerPos = { x: 0, y: 0, active: false };
+    let comboCount = 0;
+    let comboTimer = 0;
+
+    // Звуки (Web Audio API)
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(freq, type, duration, vol=0.1) {
+        if (isMuted) return;
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+        gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + duration);
+    }
+
+    document.getElementById('mute-btn').onclick = () => {
+        isMuted = !isMuted;
+        document.getElementById('mute-btn').innerText = isMuted ? '🔇' : '🔊';
+    };
+
+    // Класс Фрукта/Бомбы
+    class GameObject {
+        constructor(isBomb = false) {
+            this.x = Math.random() * (canvasElement.width - 100) + 50;
+            this.y = canvasElement.height + 50;
+            this.isBomb = isBomb;
+            this.radius = isBomb ? 35 : 45;
+            this.speedY = -(Math.random() * 5 + 13);
+            this.speedX = (this.x < canvasElement.width / 2 ? 1 : -1) * (Math.random() * 4);
+            this.gravity = 0.18;
+            this.color = isBomb ? '#333' : `hsl(${Math.random() * 360}, 85%, 60%)`;
+            this.angle = 0;
+            this.rotSpeed = (Math.random() - 0.5) * 0.1;
+        }
+
+        update() {
+            this.y += this.speedY;
+            this.x += this.speedX;
+            this.speedY += this.gravity;
+            this.angle += this.rotSpeed;
+        }
+
+        draw() {
+            ctx.save();
+            ctx.translate(this.x, this.y);
+            ctx.rotate(this.angle);
+            if (this.isBomb) {
+                // Бомба
+                ctx.beginPath();
+                ctx.fillStyle = '#1a1a1a';
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = 'red';
+                ctx.fillRect(-2, -this.radius-5, 4, 8); // Фитиль
+            } else {
+                // Фрукт
+                ctx.beginPath();
+                ctx.fillStyle = this.color;
+                ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+                // Блик для объема
+                ctx.beginPath();
+                ctx.fillStyle = 'rgba(255,255,255,0.3)';
+                ctx.arc(-this.radius/3, -this.radius/3, this.radius/4, 0, Math.PI * 2);
+                ctx.fill();
+            }
+            ctx.restore();
+        }
+    }
+
+    // Логика разрезания
+    function checkCollisions() {
+        if (!fingerPos.active) return;
+        let hits = 0;
+
+        for (let i = objects.length - 1; i >= 0; i--) {
+            let obj = objects[i];
+            let dist = Math.hypot(obj.x - fingerPos.x, obj.y - fingerPos.y);
+
+            if (dist < obj.radius + 10) {
+                if (obj.isBomb) {
+                    hitBomb();
+                } else {
+                    sliceFruit(obj);
+                    hits++;
+                }
+                objects.splice(i, 1);
+            }
+        }
+
+        if (hits > 0) {
+            comboCount += hits;
+            comboTimer = 15; // Время на совершение комбо
+            if (comboCount >= 3) triggerComboEffect(comboCount);
+            score += hits * (comboCount >= 3 ? 2 : 1);
+            scoreEl.innerText = score;
+        }
+    }
+
+    function sliceFruit(obj) {
+        playSound(500 + Math.random() * 500, 'triangle', 0.1);
+        if (navigator.vibrate) navigator.vibrate(20);
+
+        // Создаем 2 половинки
+        for (let i = 0; i < 2; i++) {
+            slicedHalves.push({
+                x: obj.x, y: obj.y,
+                vx: (i === 0 ? -3 : 3), vy: -2,
+                color: obj.color, radius: obj.radius,
+                angle: obj.angle, life: 1.0, side: i
+            });
+        }
+
+        // Частицы "сока"
+        for (let i = 0; i < 12; i++) {
+            particles.push({
+                x: obj.x, y: obj.y,
+                vx: (Math.random() - 0.5) * 15, vy: (Math.random() - 0.5) * 15,
+                color: obj.color, size: Math.random() * 8 + 2, life: 1.0
+            });
+        }
+    }
+
+    function hit {
+            particles.push({
+                x: obj.x, y: obj.y,
+                vx: (Math.random()-0.5)*15, vy: (Math.random()-0.5)*15,
+                color: obj.color, size: Math.random()*10 + 2,
+                life: 1.0
+            });
+        }
+    }
+
+    function explodeBomb() {
+        playSound(100, 'sawtooth', 0.6, 0.3);
+        if (navigator.vibrate) navigator.vibrate([100, 50, 100]);
+        
+        if (mode === 'classic') {
+            endGame("БОМБА! ИГРА ОКОНЧЕНА");
+        } else if (mode === 'timed') {
+            score = Math.max(0, score - 100);
+            scoreEl.innerText = score;
+        }
+    }
+
+    // Отрисовка эффектов
+    function drawEffects() {
+        // Половинки
+        for (let i = halves.length - 1; i >= 0; i--) {
+            let h = halves[i];
+            h.x += h.vx; h.y += h.vy; h.vy += 0.25; h.life -= 0.02;
+            ctx.save();
+            ctx.globalAlpha = h.life;
+            ctx.translate(h.x, h.y);
+            ctx.rotate(h.angle);
+            ctx.fillStyle = h.color;
+            ctx.beginPath();
+            ctx.arc(0, 0, h.radius, 0, Math.PI); // Полукруг
+            ctx.fill();
+            ctx.restore();
+            if (h.life <= 0) halves.splice(i, 1);
+        }
+
+        // Сок
+        particles.forEach((p, i) => {
+            p.x += p.vx; p.y += p.vy; p.life -= 0.03;
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.color;
+            ctx.fillRect(p.x, p.y, p.size, p.size);
+            if (p.life <= 0) particles.splice(i, 1);
+        });
+        ctx.globalAlpha = 1;
+    }
+
+    // MediaPipe Hands результаты
+    function onResults(results) {
+        document.getElementById('loading-screen').style.display = 'none';
+        ctx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+
+        // Обработка жеста
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            const indexFingerTip = results.multiHandLandmarks[0][8];
+            fingerPos.x = indexFingerTip.x * canvasElement.width;
+            fingerPos.y = indexFingerTip.y * canvasElement.height;
+            fingerPos.active = true;
+            
+            trail.push({x: fingerPos.x, y: fingerPos.y});
+            if (trail.length > 10) trail.shift();
+        } else {
+            fingerPos.active = false;
+            trail = [];
+        }
+
+        if (!gameActive) return;
+
+        // Рисуем след ножа
+        if (trail.length > 1) {
+            ctx.beginPath();
+            ctx.strokeStyle = '#fff';
+            ctx.lineWidth = 8;
+            ctx.lineCap = 'round';
+            ctx.moveTo(trail[0].x, trail[0].y);
+            for(let p of trail) ctx.lineTo(p.x, p.y);
+            ctx.stroke();
+        }
+
+        handleSlice();
+
+        // Спавн объектов
+        let spawnChance = 0.03 + (score / 10000);
+        if (Math.random() < spawnChance) {
+            let isBomb = (mode !== 'zen' && Math.random() < 0.2);
+            objects.push(new GameObject(isBomb));
+        }
+
+        // Обновление объектов
+        for (let i = objects.length - 1; i >= 0; i--) {
+            let obj = objects[i];
+            obj.update();
+            obj.draw();
+
+            if (obj.y > canvasElement.height + 100) {
+                if (!obj.isBomb && mode === 'classic') {
+                    lives--;
+                    updateLivesDisplay();
+                }
+                objects.splice(i, 1);
+            }
+        }
+
+        drawEffects();
+
+        if (comboTimer > 0) comboTimer--;
+        else {
+            comboCount = 0;
+            comboEl.style.opacity = 0;
+        }
+    }
+
+    function updateLivesDisplay() {
+        livesEl.innerText = "❤️".repeat(lives);
+        if (lives <= 0) endGame("ЗАКОНЧИЛИСЬ ЖИЗНИ");
+    }
+
+    function startGame(m) {
+        mode = m;
+        score = 0;
+        lives = 3;
+        timeLeft = 60;
+        gameActive = true;
+        objects = [];
+        halves = [];
+        particles = [];
+        scoreEl.innerText = "0";
+        document.getElementById('menu').classList.add('hidden');
+        document.getElementById('game-over').classList.add('hidden');
+        
+        timerEl.classList.toggle('hidden', mode !== 'timed');
+        livesEl.classList.toggle('hidden', mode !== 'classic');
+        updateLivesDisplay();
+
+        if (mode === 'timed') {
+            const timerInterval = setInterval(() => {
+                if (!gameActive) { clearInterval(timerInterval); return; }
+                timeLeft--;
+                timerEl.innerText = timeLeft;
+                if (timeLeft <= 0) endGame("ВРЕМЯ ВЫШЛО");
+            }, 1000);
+        }
+    }
+
+    function endGame(reason) {
+        gameActive = false;
+        document.getElementById('game-over').classList.remove('hidden');
+        document.getElementById('over-reason').innerText = reason;
+        document.getElementById('final-score').innerText = score;
+    }
+
+    // MediaPipe Настройка
+    const hands = new Hands({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+        maxNumHands: 1,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.6,
+        minTrackingConfidence: 0.6
+    });
+
+    hands.onResults(onResults);
+
+    const camera = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+        },
+        width: 1280,
+        height: 720
+    });
+
+    camera.start();
+
+    // Адаптация размера
+    function resize() {
+        canvasElement.width = window.innerWidth;
+        canvasElement.height = window.innerHeight;
+    }
+    window.onresize = resize;
+    resize();
+</script>
+
+</body>
+</html>
